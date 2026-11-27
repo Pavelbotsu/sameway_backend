@@ -1215,3 +1215,47 @@ func userAge(ctx context.Context, userID string) *int {
 		FROM users WHERE id = $1`, userID).Scan(&age)
 	return age
 }
+
+// GetMyRoute (GET /v1/driver/route) returns the driver's live route so the app
+// can show it again after a restart; before this the route stayed live on the
+// server while the app showed "Share your route?". No route (or one already
+// marked done) is a normal state: {"route": null} with 200.
+func GetMyRoute(c *gin.Context) {
+	driverID := c.GetString("user_id")
+	var (
+		routeWKT          string
+		distanceKm        float64
+		destLat, destLng  float64
+		corridorKm        float64
+		seats, seatsTaken int
+		status            string
+	)
+	err := db.DB.QueryRow(c.Request.Context(), `
+		SELECT COALESCE(ST_AsText(route::geometry), ''),
+		       COALESCE(ST_Length(route) / 1000, 0),
+		       ST_Y(destination::geometry), ST_X(destination::geometry),
+		       corridor_km, seats, seats_taken, status
+		FROM active_drivers
+		WHERE driver_id = $1 AND status <> 'done'
+	`, driverID).Scan(&routeWKT, &distanceKm, &destLat, &destLng,
+		&corridorKm, &seats, &seatsTaken, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		c.JSON(http.StatusOK, gin.H{"route": nil})
+		return
+	}
+	if err != nil {
+		log.Printf("GetMyRoute: %s: %v", driverID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"route": gin.H{
+		"route_wkt":       routeWKT,
+		"distance_km":     distanceKm,
+		"destination_lat": destLat,
+		"destination_lng": destLng,
+		"corridor_km":     corridorKm,
+		"seats":           seats,
+		"seats_taken":     seatsTaken,
+		"status":          status,
+	}})
+}
