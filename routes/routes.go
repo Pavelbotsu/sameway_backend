@@ -133,6 +133,14 @@ func Register(r *gin.Engine, o Options) {
 		driver.DELETE("/trips/:id", handlers.CancelPlannedTrip)
 	}
 
+	// New endpoints live under /v1 (decision 5); existing routes stay as they are.
+	v1 := r.Group("/v1")
+	v1Driver := v1.Group("/driver", middleware.Auth(), middleware.RequireConsent(), middleware.RequireRole("driver"))
+	{
+		// The live route, so the app can show it again after a restart.
+		v1Driver.GET("/route", handlers.GetMyRoute)
+	}
+
 	passenger := r.Group("/passenger", middleware.Auth(), middleware.RequireConsent(), middleware.RequireRole("passenger"))
 	{
 		passenger.PUT("/location", handlers.PassengerUpdateLocation)

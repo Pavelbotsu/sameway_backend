@@ -5,11 +5,13 @@ package testutil
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/Pavelbotsu/sameway_backend/config"
 	"github.com/Pavelbotsu/sameway_backend/db"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -69,15 +71,28 @@ func ResetDB(t testing.TB, pool *pgxpool.Pool) {
 	// users does not cascade to it — reset codes and their attempt counters
 	// leaked between tests. email_verifications does cascade, but is listed
 	// explicitly so the set is obvious rather than incidental.
-	_, err := pool.Exec(context.Background(), `
-		TRUNCATE TABLE
-			ratings, messages, completed_trips, ride_requests,
-			planned_trips, active_passengers, active_drivers, users,
-			conversations, user_blocks, user_reports,
-			transit_stops, match_events,
-			password_resets, email_verifications, ride_shares
-		RESTART IDENTITY CASCADE
-	`)
+	//
+	// Background matching from the previous test (SetRoute's async corridor
+	// and micro-detour runs) can still hold row locks, and the TRUNCATE then
+	// fails with "deadlock detected" (40P01). That's a test-ordering artefact,
+	// so retry a few times instead of failing a test that hasn't started.
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		_, err = pool.Exec(context.Background(), `
+			TRUNCATE TABLE
+				ratings, messages, completed_trips, ride_requests,
+				planned_trips, active_passengers, active_drivers, users,
+				conversations, user_blocks, user_reports,
+				transit_stops, match_events,
+				password_resets, email_verifications, ride_shares
+			RESTART IDENTITY CASCADE
+		`)
+		var pgErr *pgconn.PgError
+		if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "40P01" {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
+	}
 	require.NoError(t, err, "reset db")
 }
 
